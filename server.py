@@ -546,7 +546,7 @@ def contract_to_db_params(contract, year_month=None):
         "reins_expire_date": parse_date(contract.get("レインズ満了日")),
         "reins_registered": bool(contract.get("レインズ登録フラグ")),
         "cancel_reason": cancel_reason,
-        "created_at": contract.get("作成日時"),
+        "created_at": contract.get("作成日時") or None,
         "updated_at": contract.get("更新日時"),
         "updated_by": contract.get("更新者") or None,
         "notes": contract.get("備考") or None,
@@ -592,78 +592,24 @@ def find_contract(contract_id):
             return db_row_to_contract(row)
 
 
-def save_contract(contract, year_month=None, allow_update=True):
-    """Save a contract. Set allow_update=False for insert-only create paths."""
-    params = contract_to_db_params(contract, year_month)
-    conflict_sql = """
-                ON CONFLICT (id) DO UPDATE SET
-                    year_month = EXCLUDED.year_month,
-                    source_file = EXCLUDED.source_file,
-                    key_box_number = EXCLUDED.key_box_number,
-                    status_date = EXCLUDED.status_date,
-                    reins_change_date = EXCLUDED.reins_change_date,
-                    reins_changed = EXCLUDED.reins_changed,
-                    reins_expire_date = EXCLUDED.reins_expire_date,
-                    reins_registered = EXCLUDED.reins_registered,
-                    cancel_reason = EXCLUDED.cancel_reason,
-                    created_at = EXCLUDED.created_at,
-                    updated_at = EXCLUDED.updated_at,
-                    updated_by = EXCLUDED.updated_by,
-                    notes = EXCLUDED.notes,
-                    media_source = EXCLUDED.media_source,
-                    deal_status = EXCLUDED.deal_status,
-                    seller_name = EXCLUDED.seller_name,
-                    seller_address = EXCLUDED.seller_address,
-                    seller_contact = EXCLUDED.seller_contact,
-                    mediation_expire_date = EXCLUDED.mediation_expire_date,
-                    mediation_start_date = EXCLUDED.mediation_start_date,
-                    staff_id = EXCLUDED.staff_id,
-                    property_address = EXCLUDED.property_address,
-                    property_type = EXCLUDED.property_type,
-                    current_price = EXCLUDED.current_price,
-                    occupancy_status = EXCLUDED.occupancy_status,
-                    application_date = EXCLUDED.application_date,
-                    contract_type = EXCLUDED.contract_type,
-                    key_location = EXCLUDED.key_location,
-                    price_history = EXCLUDED.price_history,
-                    change_history = EXCLUDED.change_history,
-                    deal_info = EXCLUDED.deal_info,
-                    purchase_info = EXCLUDED.purchase_info
-                """ if allow_update else ""
+def insert_contract(cur, params):
+    """番号を確保できた場合だけ追加する。列名は contract_to_db_params の固定キー。"""
+    columns = ", ".join(params)
+    values = ", ".join(f"%({column})s" for column in params)
+    cur.execute(
+        f"INSERT INTO contracts ({columns}) VALUES ({values}) "
+        "ON CONFLICT (id) DO NOTHING RETURNING id",
+        params,
+    )
+    return cur.fetchone() is not None
+
+
+def create_contract(contract, year_month):
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                INSERT INTO contracts (
-                    id, year_month, source_file,
-                    key_box_number, status_date, reins_change_date,
-                    reins_changed, reins_expire_date, reins_registered,
-                    cancel_reason, created_at, updated_at, updated_by,
-                    notes, media_source, deal_status,
-                    seller_name, seller_address, seller_contact,
-                    mediation_expire_date, mediation_start_date, staff_id,
-                    property_address, property_type, current_price,
-                    occupancy_status, application_date, contract_type,
-                    key_location, price_history, change_history,
-                    deal_info, purchase_info
-                ) VALUES (
-                    %(id)s, %(year_month)s, %(source_file)s,
-                    %(key_box_number)s, %(status_date)s, %(reins_change_date)s,
-                    %(reins_changed)s, %(reins_expire_date)s, %(reins_registered)s,
-                    %(cancel_reason)s, %(created_at)s, %(updated_at)s, %(updated_by)s,
-                    %(notes)s, %(media_source)s, %(deal_status)s,
-                    %(seller_name)s, %(seller_address)s, %(seller_contact)s,
-                    %(mediation_expire_date)s, %(mediation_start_date)s, %(staff_id)s,
-                    %(property_address)s, %(property_type)s, %(current_price)s,
-                    %(occupancy_status)s, %(application_date)s, %(contract_type)s,
-                    %(key_location)s, %(price_history)s, %(change_history)s,
-                    %(deal_info)s, %(purchase_info)s
-                )
-                {conflict_sql}
-                """,
-                params
-            )
+            inserted = insert_contract(cur, contract_to_db_params(contract, year_month))
         conn.commit()
+    return inserted
 
 
 def delete_contract(contract_id):
@@ -713,20 +659,6 @@ def load_last_report_dates():
             )
             rows = cur.fetchall()
     return {row["contract_id"]: format_date(row["last_date"]) for row in rows}
-
-
-def duplicate_exists(contract_id, exclude_id=None):
-    """重複チェック"""
-    with get_db_connection() as conn:
-        with conn.cursor() as cur:
-            if exclude_id:
-                cur.execute(
-                    "SELECT 1 FROM contracts WHERE id = %s AND id != %s LIMIT 1",
-                    (contract_id, exclude_id)
-                )
-            else:
-                cur.execute("SELECT 1 FROM contracts WHERE id = %s LIMIT 1", (contract_id,))
-            return cur.fetchone() is not None
 
 
 # ------------------------------------------------------------
@@ -1528,10 +1460,8 @@ def api_get_contract(contract_id):
 @login_required
 def api_create_contract():
     payload = request.get_json() or {}
-    if not payload.get("id"):
+    if not isinstance(payload.get("id"), str) or not payload["id"].strip():
         return jsonify({"error": "媒介No.を入力してください"}), 400
-    if duplicate_exists(payload["id"]):
-        return jsonify({"error": "この媒介No.は既に使用されています"}), 400
 
     year_month, error = parse_contract_id(payload["id"])
     if error:
@@ -1544,10 +1474,8 @@ def api_create_contract():
     payload["更新日時"] = now_iso
     payload.setdefault("ステータス日付", payload.get("新規媒介締結日") or now_iso.split("T")[0])
 
-    try:
-        save_contract(payload, year_month, allow_update=False)
-    except psycopg2.errors.UniqueViolation:
-        return jsonify({"error": "この媒介No.は既に使用されています"}), 400
+    if not create_contract(payload, year_month):
+        return jsonify({"error": "この媒介No.は既に使用されています"}), 409
     return jsonify({"ok": True, "contract": payload}), 201
 
 
@@ -1739,9 +1667,6 @@ def api_create_purchase():
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
 
-    if duplicate_exists(contract_id):
-        return jsonify({"error": "この媒介No.は既に使用されています"}), 400
-
     source_file = get_file_for_purchase_date(purchase_date)
     year_month = source_file.replace(".json", "")
     now_iso = datetime.now().isoformat()
@@ -1785,28 +1710,15 @@ def api_create_purchase():
         "更新日時": now_iso,
     }
 
-    try:
-        save_contract(record, year_month, allow_update=False)
-    except psycopg2.errors.UniqueViolation:
-        return jsonify({"error": "この媒介No.は既に使用されています"}), 400
+    if not create_contract(record, year_month):
+        return jsonify({"error": "この媒介No.は既に使用されています"}), 409
     return jsonify({"ok": True, "contract": record}), 201
 
 
-@app.route("/api/contracts/<contract_id>", methods=["PUT"])
-@login_required
-def api_update_contract(contract_id):
-    payload = request.get_json() or {}
-    new_id = payload.get("id", contract_id)
-
-    if duplicate_exists(new_id, exclude_id=contract_id):
-        return jsonify({"error": "この媒介No.は既に使用されています"}), 400
-
-    contract = find_contract(contract_id)
-    if not contract:
-        return jsonify({"error": "契約が見つかりません"}), 404
-
+def apply_contract_changes(contract, changes_from_form):
     now_iso = datetime.now().isoformat()
     user = session.get("user_id") or "unknown"
+    payload = {**contract, **changes_from_form}
 
     # 変更履歴を記録
     changes = []
@@ -1837,22 +1749,49 @@ def api_update_contract(contract_id):
     change_history.extend(changes)
     payload["変更履歴"] = change_history
 
-    payload.setdefault("作成日時", contract.get("作成日時"))
+    payload["作成日時"] = contract.get("作成日時")
     payload["更新日時"] = now_iso
     payload["更新者"] = user
+    return payload
 
-    # year_month を取得
-    year_month, _ = parse_contract_id(new_id)
-    if not year_month:
-        year_month, _ = parse_contract_id(contract_id)
 
-    payload["source_file"] = f"{year_month}.json" if year_month else contract.get("source_file", "")
+@app.route("/api/contracts/<contract_id>", methods=["PUT"])
+@login_required
+def api_update_contract(contract_id):
+    changes = request.get_json() or {}
+    new_id = changes.get("id", contract_id)
+    if not isinstance(new_id, str) or not new_id.strip():
+        return jsonify({"error": "媒介No.を入力してください"}), 400
 
-    # 古いIDと新しいIDが異なる場合、古いレコードを削除
-    if contract_id != new_id:
-        delete_contract(contract_id)
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM contracts WHERE id = %s FOR UPDATE", (contract_id,))
+            row = cur.fetchone()
+            if row is None:
+                return jsonify({"error": "契約が見つかりません"}), 404
+            payload = apply_contract_changes(db_row_to_contract(row), changes)
+            if new_id == contract_id:
+                payload["source_file"] = row["source_file"]
+                params = contract_to_db_params(payload, row["year_month"])
+                assignments = ", ".join(f"{col} = %({col})s" for col in params if col != "id")
+                cur.execute(f"UPDATE contracts SET {assignments} WHERE id = %(id)s", params)
+            else:
+                year_month, error = parse_contract_id(new_id)
+                if error:
+                    return jsonify({"error": error}), 400
+                payload["source_file"] = f"{year_month}.json"
+                if not insert_contract(cur, contract_to_db_params(payload, year_month)):
+                    return jsonify({"error": "この媒介No.は既に使用されています"}), 409
 
-    save_contract(payload, year_month)
+                # 送付記録を引き継いでから旧番号を削除する。すべて同じトランザクション内。
+                cur.execute("SELECT to_regclass('weekly_reports') IS NOT NULL AS present")
+                if cur.fetchone()["present"]:
+                    cur.execute(
+                        "UPDATE weekly_reports SET contract_id = %s WHERE contract_id = %s",
+                        (new_id, contract_id),
+                    )
+                cur.execute("DELETE FROM contracts WHERE id = %s", (contract_id,))
+        conn.commit()
     return jsonify({"ok": True, "contract": payload})
 
 
@@ -3040,9 +2979,15 @@ def api_export_customers(category, year):
     filename = f"customers_{category_names[category]}_{year}.csv"
 
     return Response(
-        output.getvalue(),
+        output.getvalue().encode("utf-8-sig"),
         mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="customers_{category}_{year}.csv"; '
+                f"filename*=UTF-8''{urllib.parse.quote(filename)}"
+            ),
+            "Cache-Control": "no-store",
+        },
     )
 
 

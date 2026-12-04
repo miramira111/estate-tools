@@ -1305,7 +1305,7 @@
               <h3 class="section-title" style="margin:0;">成約リスト</h3>
               <div style="display:flex;gap:8px;align-items:center;">
                 <input type="text" class="search-input" id="closedSearchContracted" placeholder="検索 (媒介No./担当/所在地など)">
-                <button class="btn btn-outline" id="btnExportClosed">📤 CSV出力</button>
+                <button class="btn btn-outline" id="btnExportClosed" data-export-closed="成約">📤 CSV出力</button>
               </div>
             </div>
             <div class="table-container">
@@ -1332,7 +1332,10 @@
           <div class="section-card">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
               <h3 class="section-title" style="margin:0;">買取リスト</h3>
-              <input type="text" class="search-input" id="closedSearchPurchased" placeholder="検索 (媒介No./担当/所在地など)">
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input type="text" class="search-input" id="closedSearchPurchased" placeholder="検索 (媒介No./担当/所在地など)">
+                <button class="btn btn-outline" data-export-closed="買取">📤 CSV出力</button>
+              </div>
             </div>
             <div class="table-container">
               <table>
@@ -1358,7 +1361,10 @@
           <div class="section-card">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
               <h3 class="section-title" style="margin:0;">中止リスト</h3>
-              <input type="text" class="search-input" id="closedSearchCanceled" placeholder="検索 (媒介No./担当/所在地など)">
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input type="text" class="search-input" id="closedSearchCanceled" placeholder="検索 (媒介No./担当/所在地など)">
+                <button class="btn btn-outline" data-export-closed="中止">📤 CSV出力</button>
+              </div>
             </div>
             <div class="table-container">
               <table>
@@ -1548,7 +1554,10 @@
           <div class="section-card">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
               <h3 class="section-title" style="margin:0;">一般他社他決</h3>
-              <input type="text" class="search-input" id="closedSearchOther" placeholder="検索 (媒介No./担当/所在地など)">
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input type="text" class="search-input" id="closedSearchOther" placeholder="検索 (媒介No./担当/所在地など)">
+                <button class="btn btn-outline" data-export-closed="他決">📤 CSV出力</button>
+              </div>
             </div>
             <div class="table-container">
               <table>
@@ -3005,7 +3014,8 @@
       // CSVエクスポートボタン
       el("btnExportDashboard").addEventListener("click", () => openExportModal("dashboard"));
       el("btnExportDeadline").addEventListener("click", () => openExportModal("deadline"));
-      el("btnExportClosed").addEventListener("click", () => openExportModal("closed"));
+      document.querySelectorAll("[data-export-closed]").forEach((btn) =>
+        btn.addEventListener("click", () => openExportModal(btn.dataset.exportClosed)));
       el("btnExportByStaff").addEventListener("click", () => openExportModal("byStaff"));
       el("btnExportFiltered").addEventListener("click", () => executeExport(false));
       el("btnExportAll").addEventListener("click", () => executeExport(true));
@@ -5001,11 +5011,15 @@
       openModal("modalStaffMonthlyTrend");
     }
 
+    function getDeadlineContracts(includeAll = false) {
+      return state.contracts.map((c) => ({ ...c, remaining: daysUntil(c.expireDate) }))
+        .filter((c) => c.remaining !== null && (includeAll || c.remaining <= 20))
+        .sort((a, b) => a.remaining - b.remaining);
+    }
+
     function renderDeadlineTable() {
       const body = el("deadlineBody"); if (!body) return;
-      const soon = state.contracts.map((c) => ({ ...c, remaining: daysUntil(c.expireDate) }))
-        .filter((c) => c.remaining !== null && c.remaining <= 20)
-        .sort((a, b) => a.remaining - b.remaining);
+      const soon = getDeadlineContracts();
       const cardList = el("deadlineCardList");
 
       if (soon.length === 0) {
@@ -5293,45 +5307,38 @@
       }
     }
 
+    const closedSearchInputs = {
+      "成約": "closedSearchContracted", "買取": "closedSearchPurchased",
+      "中止": "closedSearchCanceled", "他決": "closedSearchOther"
+    };
+
+    function getClosedDate(c) {
+      if (c.status === "成約") return c.closeInfo?.成約日 || "";
+      if (c.status === "買取") return c.purchaseInfo?.買取日 || "";
+      if (c.status === "他決") return c.otherInfo?.他決日 || c.statusDate || "";
+      return c.cancelInfo?.中止日 || "";
+    }
+
+    function getClosedList(status, includeAll = false) {
+      const query = includeAll ? "" : (el(closedSearchInputs[status])?.value || "").toLowerCase();
+      return state.closed
+        .filter((c) => c.status === status)
+        .filter((c) => !query || [c.id, c.staff, c.type, c.address, c.propertyType, c.owner, c.memo]
+          .join(" ").toLowerCase().includes(query))
+        .sort((a, b) => {
+          const dateA = getDateSortValue(getClosedDate(a));
+          const dateB = getDateSortValue(getClosedDate(b));
+          if (dateA !== dateB) return dateB - dateA;
+          return parseContractIdForSort(a.id, b.id);
+        });
+    }
+
     function renderClosedTable() {
       const contractedBody = el("closedContractedBody");
       const purchasedBody = el("closedPurchasedBody");
       const canceledBody = el("closedCanceledBody");
       const otherBody = el("closedOtherBody");
       if (!contractedBody || !purchasedBody || !canceledBody || !otherBody) return;
-
-      const queryContracted = (el("closedSearchContracted")?.value || "").toLowerCase();
-      const queryPurchased = (el("closedSearchPurchased")?.value || "").toLowerCase();
-      const queryCanceled = (el("closedSearchCanceled")?.value || "").toLowerCase();
-      const queryOther = (el("closedSearchOther")?.value || "").toLowerCase();
-
-      const filterList = (status, query) => {
-        return state.closed
-          .filter((c) => c.status === status)
-          .filter((c) => {
-            if (!query) return true;
-            const haystack = [
-              c.id, c.staff, c.type, c.address, c.propertyType, c.owner, c.memo
-            ].map((v) => v || "").join(" ").toLowerCase();
-            return haystack.includes(query);
-          });
-      };
-
-      const getClosedSortDate = (c, kind) => {
-        if (kind === "contracted") return c.closeInfo?.成約日 || "";
-        if (kind === "purchased") return c.purchaseInfo?.買取日 || "";
-        if (kind === "other") return c.otherInfo?.他決日 || c.statusDate || "";
-        return c.cancelInfo?.中止日 || "";
-      };
-
-      const sortClosedList = (list, kind) => {
-        return [...list].sort((a, b) => {
-          const dateA = getDateSortValue(getClosedSortDate(a, kind));
-          const dateB = getDateSortValue(getClosedSortDate(b, kind));
-          if (dateA !== dateB) return dateB - dateA;
-          return parseContractIdForSort(a.id, b.id);
-        });
-      };
 
       const getInfoText = (c, kind) => {
         if (kind === "contracted") {
@@ -5433,10 +5440,10 @@
           btn.addEventListener("click", () => handleClosedAction(btn.dataset.action, btn.dataset.id)));
       };
 
-      const contracted = sortClosedList(filterList("成約", queryContracted), "contracted");
-      const purchased = sortClosedList(filterList("買取", queryPurchased), "purchased");
-      const canceled = sortClosedList(filterList("中止", queryCanceled), "canceled");
-      const other = sortClosedList(filterList("他決", queryOther), "other");
+      const contracted = getClosedList("成約");
+      const purchased = getClosedList("買取");
+      const canceled = getClosedList("中止");
+      const other = getClosedList("他決");
 
       // Mobile cards
       if (isMobileView()) {
@@ -6058,7 +6065,20 @@
 
     async function submitContract(e) {
       e.preventDefault();
-      const form = e.target;
+      try {
+        await runWithOperationLoading(() => saveContractForm(e.target), "媒介契約を保存しています...");
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function saveContractForm(form) {
+      const editingId = state.editingId;
+      const norm = editingId === null ? null : [...state.contracts, ...state.closed].find((c) => c.id === editingId);
+      if (editingId !== null && !norm) {
+        alert("編集対象の媒介契約が見つかりません。一覧を再読み込みしてください。");
+        return;
+      }
       const data = Object.fromEntries(new FormData(form).entries());
       data.reinsFlag = data.reinsFlag === "true";
       data.reinsChanged = data.reinsChanged === "true";
@@ -6120,7 +6140,6 @@
       delete data.otherDate;
       delete data.otherReason;
       
-      const norm = [...state.contracts, ...state.closed].find((c) => c.id === data.id);
       if (data.status === "買取") {
         data.purchaseInfo = norm?.purchaseInfo || null;
       } else {
@@ -6138,7 +6157,7 @@
           ? new Date().toISOString().slice(0, 10) 
           : (norm.statusDate || data.signedDate || new Date().toISOString().slice(0, 10));
         const payload = toPayload(norm, { ...base, statusDate });
-        await apiFetch(`/api/contracts/${norm.id}`, { method: "PUT", body: JSON.stringify(payload) });
+        await apiFetch(`/api/contracts/${encodeURIComponent(editingId)}`, { method: "PUT", body: JSON.stringify(payload) });
       } else {
         const firstPriceDate = data.signedDate || new Date().toISOString().slice(0, 10);
         const payload = toPayload(null, {
@@ -6159,27 +6178,37 @@
       renderAlert();
     }
 
-    async function downloadCover(contractId) {
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function downloadAttachment(url, fallbackFilename, errorMessage) {
       try {
-        const res = await fetch(`/api/contracts/${encodeURIComponent(contractId)}/cover`, { credentials: "include" });
+        const res = await fetch(url, { credentials: "include" });
         if (!res.ok) {
-          let msg = "表紙の出力に失敗しました";
+          let msg = errorMessage;
           try { const body = await res.json(); msg = body.error || msg; } catch (_) {}
           throw new Error(msg);
         }
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `媒介契約書表紙_${contractId}.xlsm`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const disposition = res.headers.get("Content-Disposition") || "";
+        const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+        downloadBlob(await res.blob(), match ? decodeURIComponent(match[1]) : fallbackFilename);
       } catch (err) {
         console.error(err);
         alert(err.message);
       }
+    }
+
+    function downloadCover(contractId) {
+      return downloadAttachment(`/api/contracts/${encodeURIComponent(contractId)}/cover`,
+        `媒介契約書表紙_${contractId}.xlsm`, "表紙の出力に失敗しました");
     }
 
     async function submitUpdate(e) {
@@ -6274,7 +6303,13 @@
         price,
         memo: data.memo || "",
       };
-      const res = await apiFetch("/api/purchases", { method: "POST", body: JSON.stringify(payload) });
+      let res;
+      try {
+        res = await apiFetch("/api/purchases", { method: "POST", body: JSON.stringify(payload) });
+      } catch (err) {
+        alert(err.message);
+        return;
+      }
       if (res?.contract?.id) {
         alert(`買取登録しました（No: ${res.contract.id}）`);
       }
@@ -6383,8 +6418,9 @@
 
     async function releaseLock() {
       if (!state.editingId) return;
-      try { await fetch(`/api/contracts/${state.editingId}/unlock`, { method: "POST", credentials: "include" }); } catch (_) {}
+      const id = state.editingId;
       state.editingId = null;
+      try { await fetch(`/api/contracts/${encodeURIComponent(id)}/unlock`, { method: "POST", credentials: "include" }); } catch (_) {}
     }
 
     function openMastersModal() {
@@ -6510,6 +6546,11 @@
     
     function openExportModal(mode) {
       currentExportMode = mode;
+      let scope = "進行中の媒介契約";
+      if (mode === "dashboard" && state.filters.closedOnly) scope = "終了案件";
+      if (mode === "deadline") scope = "媒介期日がある案件";
+      if (closedSearchInputs[mode]) scope = mode + "案件";
+      el("btnExportAll").textContent = scope + "を全件出力";
       openModal("modalExport");
     }
     
@@ -6520,28 +6561,25 @@
       
       switch (currentExportMode) {
         case "dashboard":
-          data = exportAll ? state.contracts : getFilteredContracts();
+          data = exportAll ? (state.filters.closedOnly ? state.closed : state.contracts) : getFilteredContracts();
           filename = `媒介契約一覧_${today}.csv`;
           downloadCSV(data, filename, "contracts");
           break;
         case "deadline":
-          const deadlineData = state.contracts.map((c) => ({ ...c, remaining: daysUntil(c.expireDate) }))
-            .filter((c) => c.remaining !== null && c.remaining <= 20)
-            .sort((a, b) => a.remaining - b.remaining);
-          data = exportAll ? state.contracts.filter((c) => c.expireDate) : deadlineData;
+          data = getDeadlineContracts(exportAll);
           filename = `期限管理_${today}.csv`;
           downloadCSV(data, filename, "deadline");
           break;
-        case "closed":
-          data = exportAll ? [...state.contracts, ...state.closed] : state.closed;
-          filename = `契約済み中止一般他社他決_${today}.csv`;
-          downloadCSV(data, filename, "closed");
-          break;
         case "byStaff":
-          data = exportAll ? state.contracts : state.contracts;
+          data = getDefaultSortedContracts(state.contracts);
           filename = `担当別管理_${today}.csv`;
           downloadCSV(data, filename, "byStaff");
           break;
+        default:
+          if (!closedSearchInputs[currentExportMode]) return;
+          data = getClosedList(currentExportMode, exportAll);
+          filename = `${currentExportMode}リスト_${today}.csv`;
+          downloadCSV(data, filename, "closed");
       }
       
       closeModal("modalExport");
@@ -6555,7 +6593,7 @@
         case "contracts":
           headers = ["媒介No.", "取引状況", "反響媒体", "担当", "種別", "物件種別", "物件所在地（市町村から）", "売主", "売主連絡先", "媒介価格", "初回媒介日", "媒介期日", "レインズ登録", "レインズ満了日", "鍵の場所", "ｷｰﾎﾞｯｸｽ番号", "ステータス日付", "現況", "備考"];
           rows = data.map((c) => [
-            c.id, c.status, c.media, c.staff, c.type, c.propertyType, c.address, c.owner, c.ownerContact, c.price || "",
+            c.id, c.status, c.media, c.staff, c.type, c.propertyType, c.address, c.owner, c.ownerContact, c.price,
             c.signedDate, c.expireDate, c.reinsFlag ? "登録済" : "未登録", c.reinsExpire,
             c.keyLocation, c.keyBoxNumber || "", c.statusDate, c.condition, c.memo
           ]);
@@ -6569,46 +6607,33 @@
         case "closed":
           headers = ["媒介No.", "取引状況", "ステータス日付", "担当", "種別", "物件所在地（市町村から）", "成約/買取/中止/他決日", "成約/買取価格 または 中止/他決理由"];
           rows = data.map((c) => {
-            let infoDate = "";
             let infoDetail = "";
             if (c.status === "成約") {
-              infoDate = c.closeInfo?.成約日 || "";
-              infoDetail = c.closeInfo?.成約価格 || "";
+              infoDetail = c.closeInfo?.成約価格;
             } else if (c.status === "買取") {
-              infoDate = c.purchaseInfo?.買取日 || "";
-              infoDetail = c.purchaseInfo?.買取価格 || "";
+              infoDetail = c.purchaseInfo?.買取価格;
             } else if (c.status === "他決") {
-              infoDate = c.otherInfo?.他決日 || c.statusDate || "";
               infoDetail = c.otherInfo?.他決理由 || "";
             } else {
-              infoDate = c.cancelInfo?.中止日 || "";
               infoDetail = c.cancelInfo?.中止理由 || "";
             }
-            return [c.id, c.status, c.statusDate, c.staff, c.type, c.address, infoDate, infoDetail];
+            return [c.id, c.status, c.statusDate, c.staff, c.type, c.address, getClosedDate(c), infoDetail];
           });
           break;
         case "byStaff":
           headers = ["担当", "媒介No.", "種別", "取引状況", "媒介期日", "物件所在地（市町村から）"];
           rows = data.map((c) => [c.staff, c.id, c.type, c.status, c.expireDate, c.address]);
-          rows.sort((a, b) => a[0].localeCompare(b[0], "ja"));
           break;
       }
       
       // BOM付きUTF-8でCSV生成
       const csvContent = [headers, ...rows].map((row) => 
-        row.map((cell) => `"${String(cell || "").replace(/"/g, '""')}"`).join(",")
+        row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(",")
       ).join("\r\n");
       
       const bom = new Uint8Array([0xEF, 0xBB, 0xBF]);
       const blob = new Blob([bom, csvContent], { type: "text/csv;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, filename);
     }
 
     // ================== 通知機能 ==================
@@ -8532,8 +8557,9 @@
     }
 
     function exportCustomers() {
-      const url = `/api/customers/${customerState.category}/${customerState.year}/export`;
-      window.open(url, "_blank");
+      const { category, year } = customerState;
+      return downloadAttachment(`/api/customers/${category}/${year}/export`,
+        `customers_${category}_${year}.csv`, "顧客CSVの出力に失敗しました");
     }
 
     async function reassignCaseNumbers() {
